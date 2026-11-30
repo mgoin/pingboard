@@ -206,7 +206,9 @@ input[type="text"], input[type="search"], input[type="password"], select {
 
 .group { margin-bottom: 22px; border-radius: var(--radius); }
 .group.drop { outline: 2px dashed var(--accent); outline-offset: 4px; }
-.group-head { display: flex; align-items: center; gap: 10px; padding: 0 2px 6px; white-space: nowrap; }
+.group.drop-above { box-shadow: 0 -3px 0 var(--accent); }
+.group.drop-below { box-shadow: 0 3px 0 var(--accent); }
+.group-head { cursor: grab; display: flex; align-items: center; gap: 10px; padding: 0 2px 6px; white-space: nowrap; }
 .group-toggle { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .group-sum { min-width: 0; overflow: hidden; }
 .group-search { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
