@@ -1149,6 +1149,24 @@ function dropPin(key, groupId, beforeKey = null) {
   persistBoard();
 }
 
+/* Drag-and-drop target: a dragged group takes the place of the group it is dropped on. */
+function moveGroup(id, targetId) {
+  const groups = state.board.groups;
+  const from = groups.findIndex((group) => group.id === id);
+  const to = groups.findIndex((group) => group.id === targetId);
+  if (from === -1 || to === -1 || from === to) return;
+  groups.splice(to, 0, ...groups.splice(from, 1));
+  persistBoard();
+}
+
+/* Where a drop on this group would land: a pin goes into it, a group above or below it. */
+function dropMark(group) {
+  if (dragKey) return "drop";
+  if (!dragGroup || dragGroup === group.id) return null;
+  const ids = state.board.groups.map((item) => item.id);
+  return ids.indexOf(dragGroup) < ids.indexOf(group.id) ? "drop-below" : "drop-above";
+}
+
 function renameGroup(group) {
   openPrompt({
     title: `Rename "${group.name}"`,
@@ -1550,6 +1568,7 @@ function render() {
 
 let pointerHeld = false;
 let dragKey = null;
+let dragGroup = null;           // id of the group being dragged by its header
 let renderSkipped = false;      // a render was requested while it was unsafe to swap the DOM
 let scrollAfterRender = false;
 
@@ -1573,7 +1592,7 @@ function keepFocus(container, build) {
 function flushRender() {
   // Replacing nodes mid-press would swallow the click, mid-drag would cancel it,
   // and mid-selection would throw away what the user is trying to copy.
-  if (pointerHeld || dragKey || selectingText()) {
+  if (pointerHeld || dragKey || dragGroup || selectingText()) {
     renderSkipped = true;
     return;
   }
@@ -1854,17 +1873,28 @@ function renderBoard(index) {
     sections.push(el("div", {
       class: "group",
       ondragover: (event) => {
-        if (!dragKey) return;
+        const mark = dropMark(group);
+        if (!mark) return;
         event.preventDefault();
-        event.currentTarget.classList.add("drop");
+        event.currentTarget.classList.add(mark);
       },
-      ondragleave: (event) => event.currentTarget.classList.remove("drop"),
+      ondragleave: (event) => event.currentTarget.classList.remove("drop", "drop-above", "drop-below"),
       ondrop: (event) => {
         event.preventDefault();
-        dropPin(dragKey, group.id);
+        if (dragGroup) moveGroup(dragGroup, group.id);
+        else dropPin(dragKey, group.id);
       }
     }, [
-      el("div", { class: "group-head" }, [
+      el("div", {
+        class: "group-head",
+        draggable: "true",
+        title: "Drag to reorder groups",
+        ondragstart: (event) => {
+          dragGroup = group.id;
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", group.name);
+        }
+      }, [
         el("button", {
           class: "group-toggle",
           title: group.collapsed ? "Expand" : "Collapse",
@@ -1953,6 +1983,7 @@ function row(pin, index) {
     },
     ondragleave: (event) => event.currentTarget.classList.remove("drop-before"),
     ondrop: (event) => {
+      if (!dragKey) return;   // a dragged group is dropped on the group around this row
       event.preventDefault();
       event.stopPropagation();
       dropPin(dragKey, pin.group, pin.key);
@@ -2909,6 +2940,7 @@ for (const type of ["pointerup", "pointercancel", "contextmenu"]) document.addEv
 window.addEventListener("blur", releasePointer);
 document.addEventListener("dragend", () => {
   dragKey = null;
+  dragGroup = null;
   pointerHeld = false;
   render();
 });
