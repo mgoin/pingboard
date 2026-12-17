@@ -1,0 +1,32 @@
+{
+  "description": "Quiet rules: the user's own activity and someone's comments do not count as updates. The mocked head commit was pushed by the user, so a pin last seen on an older head stays unlit; a pin whose state changed without a known actor still lights.",
+  "login": "pingboard-tester",
+  "localStorage": {
+    "pingboard.githubToken": "test-token",
+    "pingboard.v3.pingboard-tester.prefs": {
+      "quiet": [
+        { "who": "@me", "kinds": ["comments", "reviews", "commits", "state"] },
+        { "who": "someone", "kinds": ["comments"] }
+      ]
+    },
+    "pingboard.v3.pingboard-tester.board": {
+      "groups": [{ "id": "g1", "name": "Tracking", "collapsed": false }],
+      "pins": [
+        { "key": "vllm-project/vllm#1", "repo": "vllm-project/vllm", "number": 1, "group": "g1", "addedAt": 1791470000000, "seen": "OPEN|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|none|0|", "seenActivity": "2025-12-31T00:00:00Z" },
+        { "key": "vllm-project/vllm#2", "repo": "vllm-project/vllm", "number": 2, "group": "g1", "addedAt": 1791470001000, "seen": "CLOSED|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|none|0|", "seenActivity": "2025-12-31T00:00:00Z" }
+      ]
+    }
+  },
+  "expect": {
+    "groups": ["Tracking"],
+    "collapsed": [],
+    "pins": ["vllm-project/vllm#1 in Tracking", "vllm-project/vllm#2 in Tracking"],
+    "changed": ["vllm-project/vllm#2"],
+    "prefs": {
+      "quiet": [
+        { "who": "@me", "kinds": ["comments", "reviews", "commits", "state"] },
+        { "who": "someone", "kinds": ["comments"] }
+      ]
+    }
+  }
+}

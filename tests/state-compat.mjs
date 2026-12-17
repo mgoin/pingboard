@@ -39,10 +39,12 @@ function mockRepository(owner, name, number, login) {
       viewerCanUpdateBranch: true, viewerCanEnableAutoMerge: true, autoMergeRequest: null,
       additions: 1, deletions: 1, changedFiles: 1,
       labels: { nodes: [] }, latestOpinionatedReviews: { nodes: [] }, reviewRequests: { nodes: [] }, reviews: { nodes: [] },
+      mergedBy: null, timelineItems: { nodes: [] },
       comments: { nodes: [
-        { author: { login: "someone" }, bodyText: "a comment", createdAt: "2026-01-01T00:00:00Z", url: "https://github.com/" },
-        { author: { login }, bodyText: "the user's own comment", createdAt: "2026-01-02T00:00:00Z", url: "https://github.com/" }
+        { author: { login: "someone", __typename: "User" }, bodyText: "a comment", createdAt: "2026-01-01T00:00:00Z", url: "https://github.com/" },
+        { author: { login, __typename: "User" }, bodyText: "the user's own comment", createdAt: "2026-01-02T00:00:00Z", url: "https://github.com/" }
       ] },
+      recentCommits: { nodes: [{ commit: { oid, author: { name: login, user: { login } }, committer: { user: { login } } } }] },
       commits: { nodes: [{ commit: { oid, committedDate: now, statusCheckRollup: null } }] }
     }
   };

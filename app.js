@@ -31,6 +31,9 @@ const HIDDEN_SLOWDOWN = 5;          // background tabs poll this much slower
 const BASELINE_TTL_MS = 10 * 60 * 1000;
 const BASELINE_COMMITS = 30;        // recent base-branch commits scanned for failing jobs
 const LABELS_TTL_MS = 24 * 60 * 60 * 1000;
+const FEED_DEPTH = 5;               // comments and reviews read per PR (each)
+const QUIET_KINDS = ["comments", "reviews", "commits", "state"];
+const DEFAULT_QUIET = [{ who: "@me", kinds: ["comments", "reviews"] }];
 const ACTION_DELAY = 3000;          // ms before a comment / branch update is sent
 const BOARD_WIDTH = 520;            // default list width in px; the detail pane takes the rest
 const BOARD_MIN = 280;
@@ -187,8 +190,8 @@ const state = {
   authLoading: false,
   authError: "",
 
-  board: { groups: [], pins: [] },   // groups: [{id, name, collapsed, query?, dismissed?}]; pins: [{key, repo, number, group, addedAt, seen, seenActivity, via}]
-  prefs: { interval: 60, notify: false, defaultRepo: DEFAULT_REPO, boardWidth: BOARD_WIDTH, following: [], repoProfiles: {}, sort: "manual", filter: "all", owner: "all", unpinClosed: false },
+  board: { groups: [], pins: [] },   // groups: [{id, name, collapsed, query?, dismissed?}]; pins: [{key, repo, number, group, addedAt, seen, seenActivity, unread, via}]
+  prefs: { interval: 60, notify: false, defaultRepo: DEFAULT_REPO, boardWidth: BOARD_WIDTH, following: [], quiet: DEFAULT_QUIET, repoProfiles: {}, sort: "manual", filter: "all", owner: "all", unpinClosed: false },
 
   data: new Map(),        // pin key -> PR model
   status: new Map(),      // pin key -> {at, loading, error}
@@ -196,6 +199,7 @@ const state = {
   commitFailures: new Map(), // "repo@oid" -> {hasCI, failed: [jobKey]} for finished base commits
   labels: new Map(),      // repo -> {at, items: [{name, color}]}
   searches: new Map(),    // group id -> {at, loading, error, missing: Set(pin key)}
+  expanded: new Set(),    // review urls whose inline comments are open
 
   cursor: null,
   query: "",
@@ -219,6 +223,7 @@ function normalizePrefs(raw) {
     boardWidth: Number(prefs.boardWidth) || BOARD_WIDTH,
     defaultRepo: /^[\w.-]+\/[\w.-]+$/.test(prefs.defaultRepo || "") ? prefs.defaultRepo : DEFAULT_REPO,
     following: parseLogins(Array.isArray(prefs.following) ? prefs.following.join(" ") : ""),
+    quiet: normalizeQuiet(prefs.quiet),
     repoProfiles: normalizeRepoProfiles(prefs.repoProfiles),
     sort: SORTS.some((sort) => sort.id === prefs.sort) ? prefs.sort : "manual",
     filter: FILTERS.some((filter) => filter.id === prefs.filter) ? prefs.filter : "all",
@@ -264,6 +269,7 @@ function cleanBoard(raw) {
       addedAt: Number(pin.addedAt) || Date.now(),
       ...(typeof pin.seen === "string" ? { seen: pin.seen } : {}),
       ...(typeof pin.seenActivity === "string" ? { seenActivity: pin.seenActivity } : {}),
+      ...(pin.unread === true ? { unread: true } : {}),
       ...(groups.some((group) => group.id === pin.via) ? { via: pin.via } : {})
     });
   }
@@ -360,6 +366,41 @@ async function importBoard(file) {
         }
       }
     ]
+  });
+}
+
+/* Whose activity does not count as an update. One rule per line, "who [kind …]": who is a login,
+   @me, or a pattern with * (name[bot] matches only the bot); no kinds means every kind. */
+function parseQuiet(text) {
+  return text.split("\n").flatMap((line) => {
+    const [who, ...kinds] = line.replace(/#.*/, "").trim().toLowerCase().split(/\s+/);
+    if (!who) return [];
+    const rule = { who, kinds: kinds.length ? [...new Set(kinds)] : QUIET_KINDS };
+    if (!validQuiet(rule)) throw new Error(`Can't read "${line.trim()}": use a login, @me or a * pattern, then any of ${QUIET_KINDS.join(", ")}`);
+    return [rule];
+  });
+}
+
+function validQuiet(rule) {
+  return /^(@me|[\w*-]+(\[bot\])?)$/.test(rule?.who || "") && Array.isArray(rule.kinds) && rule.kinds.length > 0 && rule.kinds.every((kind) => QUIET_KINDS.includes(kind));
+}
+
+function normalizeQuiet(raw) {
+  return Array.isArray(raw) ? raw.filter(validQuiet).map((rule) => ({ who: rule.who, kinds: [...rule.kinds] })) : DEFAULT_QUIET;
+}
+
+function formatQuiet(rules) {
+  return rules.map((rule) => (rule.kinds.length === QUIET_KINDS.length ? rule.who : `${rule.who} ${rule.kinds.join(" ")}`)).join("\n");
+}
+
+function isQuiet(kind, login) {
+  if (!login) return false;
+  const name = login.toLowerCase();
+  return state.prefs.quiet.some((rule) => {
+    if (!rule.kinds.includes(kind)) return false;
+    if (rule.who === "@me") return name === state.user.login.toLowerCase();
+    const pattern = rule.who.replace(/[[\]]/g, "\\$&").replace(/\*/g, ".*");
+    return new RegExp(`^${pattern}$`).test(rule.who.endsWith("[bot]") ? name : name.replace(/\[bot\]$/, ""));
   });
 }
 
@@ -464,8 +505,17 @@ fragment PullRequestFields on PullRequest {
   labels(first: 40) { nodes { name color } }
   latestOpinionatedReviews(first: 20) { nodes { state author { login } } }
   reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { isViewer } } } }
-  comments(last: 5) { nodes { author { login } bodyText createdAt url } }
-  reviews(last: 5) { nodes { author { login } submittedAt } }
+  mergedBy { login __typename }
+  timelineItems(last: 1, itemTypes: [CLOSED_EVENT, REOPENED_EVENT]) { nodes {
+    ... on ClosedEvent { actor { login __typename } }
+    ... on ReopenedEvent { actor { login __typename } }
+  } }
+  comments(last: ${FEED_DEPTH}) { nodes { author { login __typename } bodyText createdAt url } }
+  reviews(last: ${FEED_DEPTH}) { nodes {
+    author { login __typename } state bodyText submittedAt url
+    comments(first: 30) { totalCount nodes { path bodyText url } }
+  } }
+  recentCommits: commits(last: 20) { nodes { commit { oid author { name user { login } } committer { user { login } } } } }
   commits(last: 1) { nodes { commit {
     oid committedDate
     statusCheckRollup { state contexts(first: 100) {
@@ -724,8 +774,22 @@ async function toPR(pin, repo, base, { force = false } = {}) {
     labels: pr.labels.nodes,
     reviews: pr.latestOpinionatedReviews.nodes.map((review) => ({ login: review.author?.login || "ghost", state: review.state })),
     reviewRequested: pr.state === "OPEN" && pr.reviewRequests.nodes.some((request) => request.requestedReviewer?.isViewer),
-    comments: pr.comments.nodes.map((comment) => ({ login: comment.author?.login || "ghost", text: comment.bodyText.slice(0, 700), at: comment.createdAt, url: safeUrl(comment.url) })),
-    activityAt: newestActivity(pr),
+    stateBy: actor(pr.state === "MERGED" ? pr.mergedBy : pr.timelineItems?.nodes[0]?.actor),
+    commits: (pr.recentCommits?.nodes || []).map(({ commit: { oid, author, committer } }) => ({
+      oid,
+      // The committer did the push (a rebase, a cherry-pick); GitHub-made merge commits have no committer user.
+      actor: committer?.user?.login || author?.user?.login || author?.name || ""
+    })),
+    comments: pr.comments.nodes.map((comment) => ({ login: actor(comment.author) || "ghost", text: comment.bodyText.slice(0, 700), at: comment.createdAt, url: safeUrl(comment.url) })),
+    reviewPosts: pr.reviews.nodes.filter((review) => review.submittedAt).map((review) => ({
+      login: actor(review.author) || "ghost",
+      state: review.state,
+      text: review.bodyText.slice(0, 700),
+      at: review.submittedAt,
+      url: safeUrl(review.url),
+      inline: review.comments.nodes.map((comment) => ({ path: comment.path, text: comment.bodyText.slice(0, 400), url: safeUrl(comment.url) })),
+      inlineTotal: review.comments.totalCount
+    })),
     behind: repo.ref?.compare?.behindBy ?? null,
     checks,
     fingerprint,
@@ -740,17 +804,45 @@ function signature(pr) {
   return (pr.reviewRequested ? [...parts, "review-requested"] : parts).join("|");
 }
 
-/* Newest comment or review by someone else; COMMENTED reviews and repeat approvals don't change reviewDecision. */
+/* GraphQL names bots without the [bot] suffix that GitHub shows; keep it, so rules can tell bots apart. */
+function actor(author) {
+  return author ? `${author.login}${author.__typename === "Bot" ? "[bot]" : ""}` : "";
+}
+
+/* Newest comment or review that is not quiet; COMMENTED reviews and repeat approvals don't change reviewDecision. */
 function newestActivity(pr) {
-  const items = pr.comments.nodes.map((comment) => [comment.author?.login, comment.createdAt])
-    .concat(pr.reviews.nodes.map((review) => [review.author?.login, review.submittedAt]));
-  return items.reduce((newest, [login, at]) => (at && login !== state.user.login && at > newest ? at : newest), "");
+  return pr.comments.filter((comment) => !isQuiet("comments", comment.login))
+    .concat(pr.reviewPosts.filter((review) => !isQuiet("reviews", review.login)))
+    .reduce((newest, item) => (item.at > newest ? item.at : newest), "");
+}
+
+/* Move the seen signature past changes only quiet people made, so they light no dot: their pushes and
+   the CI restart that follows, CI restarted after their comment, their merges and closes, their reviews. */
+function absorbQuiet(pin, pr) {
+  const now = signature(pr);
+  if (!pin.seen || pin.seen === now) return false;
+  const [prState, head, ci, fail, decision, requested = ""] = pin.seen.split("|");
+  const pushed = head !== pr.headOid;
+  const newest = (items) => items.reduce((latest, item) => (!latest || item.at > latest.at ? item : latest), null);
+  const ciRestarted = !pr.ci.fail && (pr.ci.state === "running" || pr.ci.state === "none");
+  const quiet = (prState === pr.state || isQuiet("state", pr.stateBy))
+    && (!pushed || quietPush(pr, head))
+    && ((ci === pr.ci.state && Number(fail) === pr.ci.fail) || (ciRestarted && (pushed || isQuiet("comments", newest(pr.comments)?.login))))
+    && ((decision === (pr.reviewDecision || "") && Boolean(requested) === pr.reviewRequested) || isQuiet("reviews", newest(pr.reviewPosts)?.login));
+  if (quiet) pin.seen = now;
+  return quiet;
+}
+
+/* Every commit after the one last seen (all of them after a force-push) was pushed by someone quiet. */
+function quietPush(pr, seenHead) {
+  const pushed = pr.commits.slice(pr.commits.findIndex((commit) => commit.oid === seenHead) + 1);
+  return pushed.length > 0 && pushed.every((commit) => isQuiet("commits", commit.actor));
 }
 
 function hasChanged(pin) {
   const pr = state.data.get(pin.key);
   if (!pr) return false;
-  return Boolean(pin.seen && pin.seen !== signature(pr)) || (pin.seenActivity !== undefined && pr.activityAt > pin.seenActivity);
+  return Boolean(pin.unread) || Boolean(pin.seen && pin.seen !== signature(pr)) || (pin.seenActivity !== undefined && newestActivity(pr) > pin.seenActivity);
 }
 
 /* Failing-job evidence, without reading logs:
@@ -900,9 +992,10 @@ function settleRefresh(pin, pr) {
   // Pins saved before seenActivity existed start from what is there now, so upgrading lights no dots.
   if (!pin.seen || pin.seenActivity === undefined) {
     pin.seen ||= signature(pr);
-    pin.seenActivity ??= pr.activityAt;
+    pin.seenActivity ??= newestActivity(pr);
     persistBoard();
   }
+  if (absorbQuiet(pin, pr)) persistBoard();
   if (prev && prev.headOid === pr.headOid && prev.ci.state === "running" && pr.ci.state !== "running") announceCi(pr);
 }
 
@@ -1330,14 +1423,29 @@ function visiblePins() {
 function acknowledge(key) {
   const pin = pinByKey(key);
   const pr = state.data.get(key);
-  if (!pin || !pr || (pin.seen === signature(pr) && pin.seenActivity === pr.activityAt)) return;
+  const activity = pr && newestActivity(pr);
+  if (!pin || !pr || (!pin.unread && pin.seen === signature(pr) && pin.seenActivity === activity)) return;
   pin.seen = signature(pr);
-  pin.seenActivity = pr.activityAt;
+  pin.seenActivity = activity;
+  delete pin.unread;
   persistBoard();
 }
 
+function toggleUnread(key = state.cursor) {
+  const pin = pinByKey(key);
+  if (!pin) return;
+  if (pin.unread) {
+    acknowledge(key);
+  } else {
+    pin.unread = true;
+    persistBoard();
+  }
+  render();
+}
+
 function setCursor(key) {
-  if (key !== state.cursor) acknowledge(state.cursor);
+  // Leaving a PR marks what arrived while it was open as seen, unless it was just marked unread.
+  if (key !== state.cursor && !pinByKey(state.cursor)?.unread) acknowledge(state.cursor);
   state.cursor = key;
   acknowledge(key);
   render();
@@ -2068,6 +2176,7 @@ function renderDetail(index) {
     el("div", { class: "btn-row detail-tools" }, [
       btn("Open on GitHub ↗", () => openUrl(pr.url)),
       btn("Move to group…", () => openGroupPicker(pin)),
+      btn(pin.unread ? "Mark read" : "Mark unread", () => toggleUnread(pin.key)),
       btn("Refresh", () => queueRefresh(pin, { force: true })),
       btn("Unpin", () => removePin(pr.key))
     ]),
@@ -2150,11 +2259,9 @@ function renderDetail(index) {
   }
 
   const comments = [];
-  if (pr.comments.length) {
-    const section = panel("Latest comments", [el("div", { class: "comment-list" }, pr.comments.slice().reverse().map((comment) => el("a", { class: "comment", href: comment.url, target: "_blank", rel: "noopener" }, [
-      el("span", { class: "comment-head", text: `${comment.login} · ${ago(comment.at)} ago` }),
-      el("span", { class: "comment-body", text: comment.text })
-    ])))]);
+  const feed = latestFeed(pr);
+  if (feed.length) {
+    const section = panel("Latest comments", [el("div", { class: "comment-list" }, feed.map(feedItem))]);
     section.classList.add("comments");
     comments.push(section);
   }
@@ -2172,6 +2279,41 @@ function renderDetail(index) {
   detail.replaceChildren(...blocks);
   detail.scrollTop = scrollTop;
   detail.dataset.key = pin.key;
+}
+
+/* Comments and reviews, newest first, back to the point where both fetched windows still reach. */
+function latestFeed(pr) {
+  const since = [pr.comments, pr.reviewPosts]
+    .filter((items) => items.length === FEED_DEPTH)
+    .reduce((latest, items) => (items[0].at > latest ? items[0].at : latest), "");
+  return [...pr.comments, ...pr.reviewPosts].filter((item) => item.at >= since).sort((a, b) => b.at.localeCompare(a.at));
+}
+
+const REVIEW_VERBS = { APPROVED: "approved", CHANGES_REQUESTED: "requested changes", DISMISSED: "reviewed (dismissed)" };
+
+function feedItem(item) {
+  const verb = item.state ? ` ${REVIEW_VERBS[item.state] || "reviewed"}` : "";
+  const link = el("a", { class: "comment", href: item.url, target: "_blank", rel: "noopener" }, [
+    el("span", { class: "comment-head", text: `${item.login}${verb} · ${ago(item.at)} ago` }),
+    item.text ? el("span", { class: "comment-body", text: item.text }) : null
+  ]);
+  if (!item.inlineTotal) return link;
+  const more = item.inlineTotal - item.inline.length;
+  return el("div", { class: "review" }, [
+    link,
+    el("details", {
+      class: "inline-comments",
+      open: state.expanded.has(item.url),
+      ontoggle: (event) => (event.target.open ? state.expanded.add(item.url) : state.expanded.delete(item.url))
+    }, [
+      el("summary", { text: `${item.inlineTotal} inline comment${item.inlineTotal === 1 ? "" : "s"}` }),
+      ...item.inline.map((comment) => el("a", { class: "comment", href: comment.url, target: "_blank", rel: "noopener" }, [
+        el("span", { class: "comment-head", text: comment.path }),
+        el("span", { class: "comment-body", text: comment.text })
+      ])),
+      more > 0 ? el("a", { class: "muted small", href: item.url, target: "_blank", rel: "noopener", text: `${more} more on GitHub` }) : null
+    ])
+  ]);
 }
 
 function panel(title, children) {
@@ -2663,6 +2805,8 @@ function openSettings() {
   const interval = el("select", {}, [30, 60, 120, 300].map((seconds) => el("option", { value: seconds, selected: seconds === state.prefs.interval, text: seconds < 60 ? `${seconds} seconds` : `${seconds / 60} minute${seconds > 60 ? "s" : ""}` })));
   const notify = el("input", { type: "checkbox", checked: state.prefs.notify });
   const unpinClosed = el("input", { type: "checkbox", checked: state.prefs.unpinClosed });
+  const quiet = el("textarea", { class: "quiet-rules", rows: 4, spellcheck: "false", placeholder: "@me\ngithub-actions[bot]\nmergify[bot] comments" });
+  quiet.value = formatQuiet(state.prefs.quiet);
   const following = el("input", { type: "text", value: state.prefs.following.join(" "), placeholder: "usernames, separated by spaces", spellcheck: "false", onkeydown: (event) => event.key === "Enter" && save() });
   const file = el("input", {
     type: "file",
@@ -2717,6 +2861,12 @@ function openSettings() {
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return toast("Default repository must look like owner/name", "error");
     const profileRepo = profileSelect.value === NEW_PROFILE ? profileRepoInput.value.trim() : profileSelect.value;
     if (!/^[\w.-]+\/[\w.-]+$/.test(profileRepo)) return toast("Workflow repository must look like owner/name", "error");
+    let quietRules;
+    try {
+      quietRules = parseQuiet(quiet.value);
+    } catch (error) {
+      return toast(error.message, "error");
+    }
     const commands = Object.fromEntries(PROFILE_COMMAND_KEYS.map((key) => [key, commandInputs[key].value.trim()]));
     const hasCommands = PROFILE_COMMAND_KEYS.some((key) => commands[key]);
     state.prefs.defaultRepo = repo;
@@ -2724,6 +2874,7 @@ function openSettings() {
     state.prefs.notify = notify.checked;
     state.prefs.unpinClosed = unpinClosed.checked;
     state.prefs.following = parseLogins(following.value);
+    state.prefs.quiet = quietRules;
     state.prefs.repoProfiles = {
       ...state.prefs.repoProfiles,
       [profileRepo]: normalizeProfile({
@@ -2739,6 +2890,8 @@ function openSettings() {
       if (!state.prefs.notify) toast("Browser notifications are blocked for this site", "error");
     }
     persistPrefs();
+    for (const pin of state.board.pins) if (state.data.has(pin.key)) absorbQuiet(pin, state.data.get(pin.key));
+    persistBoard();
     closeModal();
   };
   loadProfile();
@@ -2767,6 +2920,8 @@ function openSettings() {
       el("label", { class: "check-row" }, [unpinClosed, "Unpin merged/closed PRs after a day"]),
       el("label", { class: "field" }, ["Following", following]),
       el("p", { class: "muted small", text: "Their names are highlighted, and Add PRs gets a Following list." }),
+      el("label", { class: "field" }, ["Not counted as updates", quiet]),
+      el("p", { class: "muted small", text: `Activity from these people does not light the change dot. One per line: a login, @me, or a pattern like *[bot], optionally followed by which kinds: ${QUIET_KINDS.join(", ")} (merged, closed, reopened). No kinds means all. A quiet push also covers the CI restart it causes, and a quiet comment the CI it starts; CI results always count.` }),
       el("p", { class: "muted small", text: `Your board is saved in this browser for ${location.host}. Export it to move it to another browser or address, or to keep a copy.` })
     ]),
     el("div", { class: "settings-footer" }, [
@@ -2807,6 +2962,7 @@ const HELP = [
   ["a", "add PRs (search, lists, paste numbers or URLs)"],
   ["g", "move to a group (or create one)"],
   ["e", "unpin"],
+  ["shift+u", "mark unread (or read again)"],
   ["u", "update branch from base"],
   ["c", "/ci run (offers update-then-run when behind)"],
   ["r / shift+x", "/ci retry / /ci cancel"],
@@ -2850,6 +3006,7 @@ const KEYS = {
   g: () => openGroupPicker(),
   e: () => state.cursor && removePin(state.cursor),
   u: () => updateBranch(),
+  U: () => toggleUnread(),
   c: () => ciCommand("run"),
   r: () => ciCommand("retry"),
   X: () => ciCommand("cancel"),

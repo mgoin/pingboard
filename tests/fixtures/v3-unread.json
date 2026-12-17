@@ -1,0 +1,21 @@
+{
+  "description": "A pin marked unread keeps its dot although nothing changed since it was seen.",
+  "login": "pingboard-tester",
+  "localStorage": {
+    "pingboard.githubToken": "test-token",
+    "pingboard.v3.pingboard-tester.board": {
+      "groups": [{ "id": "g1", "name": "Tracking", "collapsed": false }],
+      "pins": [
+        { "key": "vllm-project/vllm#1", "repo": "vllm-project/vllm", "number": 1, "group": "g1", "addedAt": 1791470000000, "seen": "OPEN|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|none|0|", "seenActivity": "2026-01-01T00:00:00Z", "unread": true },
+        { "key": "vllm-project/vllm#2", "repo": "vllm-project/vllm", "number": 2, "group": "g1", "addedAt": 1791470001000, "seen": "OPEN|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|none|0|", "seenActivity": "2026-01-01T00:00:00Z" }
+      ]
+    }
+  },
+  "expect": {
+    "groups": ["Tracking"],
+    "collapsed": [],
+    "pins": ["vllm-project/vllm#1 in Tracking", "vllm-project/vllm#2 in Tracking"],
+    "changed": ["vllm-project/vllm#1"],
+    "prefs": {}
+  }
+}

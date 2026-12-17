@@ -133,7 +133,7 @@ code { font-family: var(--font-mono); font-size: 0.92em; padding: 1px 4px; backg
 .icon-btn:hover { color: var(--bad); background: var(--panel-soft); }
 .icon-btn:focus-visible, .row.cursor .icon-btn { opacity: 1; }
 
-input[type="text"], input[type="search"], input[type="password"], select {
+input[type="text"], input[type="search"], input[type="password"], select, textarea {
   font: inherit;
   color: var(--text);
   background: var(--panel);
@@ -359,6 +359,9 @@ a.num:hover { text-decoration: underline; color: var(--text); }
 .comment:hover { background: var(--panel-soft); }
 .comment-head { font-size: 12px; color: var(--quiet); }
 .comment-body { font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; }
+.inline-comments { display: grid; gap: 2px; margin-left: 12px; padding-left: 10px; border-left: 2px solid var(--line); }
+.inline-comments summary { font-size: 12px; color: var(--muted); cursor: pointer; padding: 2px 0; }
+.inline-comments .comment-head { font-family: var(--font-mono); }
 
 /* The list is usually the narrow side. Below full width the next-step button
    lives only in the detail pane, and the × sits in the row's corner. */
@@ -425,6 +428,7 @@ a.num:hover { text-decoration: underline; color: var(--text); }
 .settings-body { display: grid; flex: 1 1 auto; gap: 12px; min-height: 0; padding: 18px; overflow-y: auto; }
 .settings-profile-controls { display: flex; gap: 8px; }
 .settings-profile-controls select { flex: 1; min-width: 0; }
+.quiet-rules { font-family: var(--font-mono); font-size: 12.5px; resize: vertical; }
 .profile-repo-input[readonly] { color: var(--muted); background: var(--panel-soft); cursor: default; }
 .settings-footer { flex: 0 0 auto; background: var(--panel); border-top: 1px solid var(--line); }
 .settings-backup { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 18px 0; }
